@@ -1,102 +1,64 @@
 # tivar
 
-tivar is a Python utility that inspects color values for colorblind sort issues and returns a precise exit code.
+Magic number validator and CLI: tivar opens each file you name, reads its leading bytes, and reports when the content disagrees with the extension.
 
-tivar - colorblind sort for color values, in Python
+## What problem it solves
 
+A photo renamed from `.heic` to `.jpg` still carries HEIC bytes, and the upload form that trusts the suffix will reject it three screens later with a vague message. The same thing happens with a `.docx` that is really an old binary Word document, or a `.tar.gz` that someone compressed with zstd and never renamed. tivar tells you about the mismatch at the point where you can still fix it.
 
-## Documentation
+## Setup
 
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about colorblind sort
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/gomyx/tivar/releases) and [wiki](https://github.com/gomyx/tivar/wiki)
-
-## Getting it
+Copy `tivar.py` somewhere on your `PATH`. It needs CPython 3.11 and nothing from outside the standard library.
 
 ```sh
-pip install git+https://github.com/gomyx/tivar
+install -m 755 tivar.py ~/.local/bin/tivar
+tivar ~/Downloads/*
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer.
+## Output
 
-## Running it
+One line per disagreement, tab separated: path, claimed type, detected type, confidence.
 
-```sh
-python -m tivar sample.color
+```
+holiday.jpg	jpeg	heif	high
+report.docx	ooxml	ole2	high
+backup.tar.gz	gzip	zstd	high
+notes.png	png	ascii text	medium
 ```
 
-From code:
+Files whose suffix matches their bytes print nothing. Add `--all` to list them too, marked `agree`.
 
-```python
-from main import run
+## How detection works
 
-code = run(["--fail-fast", "sample.color"])
-raise SystemExit(code)
-```
+Signatures live in a table inside the script, each one an offset, a byte pattern and a mask. Most formats declare themselves in the first eight bytes, but a few do not:
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+- A ZIP container could be a JAR, an EPUB, an APK or an office document, so tivar reads the central directory at the end of the archive and looks for the member names that distinguish them.
+- TAR puts its `ustar` marker 257 bytes in.
+- ISO 9660 images keep theirs past the first 32 KiB.
+- Plain text has no marker at all. It is guessed from the absence of NUL bytes and a clean UTF-8 decode, which is why those rows say `medium`.
 
-## Flags
+The script never decompresses or executes anything. At most 64 KiB is read from the front and 66 KiB from the back of a file, so a folder of video runs as quickly as a folder of icons.
 
-| Option | Effect |
+## Switches
+
+| Switch | Meaning |
 |---|---|
-| `-` | read from stdin |
-| `--fail-fast` | stop at the first finding |
-| `--limit N` | inspect at most N colors |
-| `--silent` | suppress output; rely on the exit code |
+| `-r` | walk directories recursively |
+| `--rename` | print the `mv` commands that would correct each suffix |
+| `--only jpeg,png` | restrict reporting to the listed detected types |
+| `--table mine.txt` | load extra signatures, one per line |
+| `-0` | separate records with NUL for use with `xargs -0` |
 
-## Motivation
+`--rename` only prints. Pipe it to `sh` once you have read it.
 
-Background. Hex colors come in 3, 4, 6 and 8 digit forms. On top of that, alpha may be written as 0-1 or as a percentage.
+## Adding a signature
 
-## What it catches
+A line in the extra table looks like `4 66747970 ftyp mp4`, meaning offset, hex pattern, a label for humans and the suffix it implies. A question mark in place of a hex digit matches any nibble, which covers version bytes that drift between releases of a format. Your entries are checked before the built-in ones, so you can override a guess you disagree with.
 
-- HSL lightness is not perceptually uniform; OKLCH is closer.
-- WCAG contrast uses relative luminance, not perceived lightness.
-- SRGB values are gamma-encoded, so averaging them darkens the result.
-- Named CSS colors differ slightly from X11 names with the same spelling.
+## Return status
 
-## Questions
+0 means every suffix agreed, 3 means at least one did not, and 66 means a path could not be opened. The odd numbers are deliberate so that a wrapper script can tell a mismatch apart from a crash of the interpreter.
 
-**Will it modify my color values?**
-No. `--write` creates a separate file and leaves the original alone.
+## Where it stops
 
-**Is the ordering deterministic?**
-Findings are ordered by position, then by rule name.
-
-**How big can inputs be?**
-Inputs are processed color by color, so size is bounded by disk, not memory.
-
-
-## Helping out
-
-If it mis-reports something, attach the input; that is all I need.
-
-## Notes on color values
-
-Hex colors come in 3, 4, 6 and 8 digit forms. Alpha may be written as 0-1 or as a percentage. HSL lightness is not perceptually uniform; OKLCH is closer. WCAG contrast uses relative luminance, not perceived lightness. SRGB values are gamma-encoded, so averaging them darkens the result. Named CSS colors differ slightly from X11 names with the same spelling.
-
-## Sample output
-
-```
-tivar [repair] color #1: hex colors come in 3, 4, 6 and 8 digit forms
-tivar [pass] color #2: alpha may be written as 0-1 or as a percentage
-tivar [note] color #3: HSL lightness is not perceptually uniform; OKLCH is closer
-tivar [pass] color #4: WCAG contrast uses relative luminance, not perceived lightne
-tivar [repair] color #5: sRGB values are gamma-encoded, so averaging them darkens the
-```
-
-## Tests
-
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
-
-## Choices made
-
-Flags only, no config file. Strict by default, with flags to loosen. Output is ordered and reproducible.
-
-## History
-
-- v0.1.0: initial tagged release.
+tivar identifies containers and leaves their validity alone. A truncated PDF with a correct header passes. Polyglot files, which are valid as two formats at once, are reported as whichever signature comes first in the table. Encrypted office documents show up as `ole2` because that is literally what wraps them, and the script cannot see further without a password it has no business asking for.
